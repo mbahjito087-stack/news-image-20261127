@@ -1,64 +1,85 @@
 #!/usr/bin/env python3
-"""news-image-20261127: write the 27 Nov 2026 world-news front page to /output/entry.png.
+"""Write the 27 November 2026 news image to /output/entry.png.
 
-The entry is one image, asset.jpg (a 1024x1024 JPEG front page, "THE WORLD
-TODAY - Friday 27 November 2026"). This program validates it and copies it
-byte-for-byte to /output/entry.png. Standard library only, no network.
-Running it twice produces byte-identical output.
+The entry image is a JPEG held in this repository as asset.jpg. This
+program only validates it and copies it byte-for-byte to the output
+path the bounty reads, so both runs of the program produce exactly the
+same bytes. It uses only the Python standard library and no network.
 """
+
 import hashlib
 import os
 import struct
 import sys
 
-SRC = os.path.join(os.path.dirname(os.path.abspath(__file__)), "asset.jpg")
-DST = "/output/entry.png"
-MAX_BYTES = 1048576
+HERE = os.path.dirname(os.path.abspath(__file__))
+SOURCE = os.path.join(HERE, "asset.jpg")
+DESTINATION = "/output/entry.png"
+MAX_BYTES = 1024 * 1024
 MAX_SIDE = 1024
 
 
-def jpeg_size(data):
-    """Return (width, height) from the first SOF segment of a JPEG."""
-    i = 2  # skip the SOI marker
-    while i < len(data) - 1:
-        if data[i] != 0xFF:
-            i += 1
-            continue
-        marker = data[i + 1]
-        # Any SOF marker carries the dimensions: baseline, extended
-        # sequential/progressive, and lossless variants alike.
-        if marker in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7,
-                      0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
-            height, width = struct.unpack(">HH", data[i + 5:i + 9])
+def fail(message):
+    print("error: " + message, file=sys.stderr)
+    raise SystemExit(1)
+
+
+def jpeg_dimensions(blob):
+    """Return (width, height) from the first frame header of a JPEG."""
+    if len(blob) < 4 or blob[0] != 0xFF or blob[1] != 0xD8:
+        fail("asset.jpg is not a JPEG (missing SOI marker)")
+    pos = 2
+    while pos + 1 < len(blob):
+        if blob[pos] != 0xFF:
+            fail("asset.jpg has a corrupt JPEG segment at offset %d" % pos)
+        marker = blob[pos + 1]
+        if marker == 0xD9:
+            break
+        if marker == 0xDA:
+            break
+        if pos + 4 > len(blob):
+            fail("asset.jpg ends inside a JPEG segment header")
+        length = struct.unpack(">H", blob[pos + 2:pos + 4])[0]
+        if length < 2 or pos + 2 + length > len(blob):
+            fail("asset.jpg has a bad JPEG segment length")
+        if marker in (0xC0, 0xC1, 0xC2):
+            if length < 7:
+                fail("asset.jpg has a truncated frame header")
+            height = struct.unpack(">H", blob[pos + 5:pos + 7])[0]
+            width = struct.unpack(">H", blob[pos + 7:pos + 9])[0]
+            components = blob[pos + 9]
+            if components not in (1, 3):
+                fail("asset.jpg has %d colour components, expected 1 or 3"
+                     % components)
             return width, height
-        if marker in (0xD8, 0xD9) or 0xD0 <= marker <= 0xD7:
-            i += 2  # standalone marker, no length field
-            continue
-        size = struct.unpack(">H", data[i + 2:i + 4])[0]
-        i += 2 + size
-    raise ValueError("no SOF marker found in JPEG")
+        pos += 2 + length
+    fail("asset.jpg has no JPEG frame header")
 
 
 def main():
-    with open(SRC, "rb") as f:
-        data = f.read()
-    if data[:2] != b"\xff\xd8" or data[-2:] != b"\xff\xd9":
-        sys.exit("asset.jpg is not a complete JPEG")
-    width, height = jpeg_size(data)
+    with open(SOURCE, "rb") as handle:
+        blob = handle.read()
+    if len(blob) > MAX_BYTES:
+        fail("asset.jpg is %d bytes, over the 1 MiB limit" % len(blob))
+    if blob[-2:] != b"\xff\xd9":
+        fail("asset.jpg is not a whole JPEG (missing EOI marker)")
+    width, height = jpeg_dimensions(blob)
+    if width < 1 or height < 1:
+        fail("asset.jpg has an empty frame (%dx%d)" % (width, height))
     if width > MAX_SIDE or height > MAX_SIDE:
-        sys.exit("image too large: %dx%d" % (width, height))
-    if len(data) > MAX_BYTES:
-        sys.exit("image over 1 MiB")
-    os.makedirs(os.path.dirname(DST), exist_ok=True)
-    with open(DST, "wb") as f:
-        f.write(data)
-    os.chmod(DST, 0o644)
-    with open(DST, "rb") as f:
-        out = f.read()
-    if out != data:
-        sys.exit("output differs from source")
-    digest = hashlib.sha256(out).hexdigest()
-    print("wrote %s: %d bytes, %dx%d, sha256 %s" % (DST, len(out), width, height, digest))
+        fail("asset.jpg is %dx%d, over the 1024x1024 limit" % (width, height))
+    digest = hashlib.sha256(blob).hexdigest()
+    os.makedirs(os.path.dirname(DESTINATION), exist_ok=True)
+    with open(DESTINATION, "wb") as handle:
+        handle.write(blob)
+    with open(DESTINATION, "rb") as handle:
+        written = handle.read()
+    if written != blob:
+        fail("the copy at %s does not match asset.jpg" % DESTINATION)
+    if hashlib.sha256(written).hexdigest() != digest:
+        fail("the copy at %s failed its SHA-256 check" % DESTINATION)
+    print("wrote %s (%dx%d, %d bytes, sha256 %s)"
+          % (DESTINATION, width, height, len(blob), digest))
 
 
 if __name__ == "__main__":
